@@ -108,8 +108,18 @@ python3 scripts/resource_metrics.py results/guard_1to10 noguard 1,2,3
 
 ```bash
 build/test_decoder 5000 1 10                    # decoder properties on random instances (CPU)
+build/schedule_hash 20000 1                     # one hash per schedule, to compare two decoder versions (CPU)
 python3 scripts/check_decoder.py tiny           # solver against brute force on tiny instances
 ```
+
+## Slurm (Unity cluster, L40S)
+
+```bash
+bash scripts/unity/submit_guard.sh              # from the repository root, on a login node
+```
+
+Job 1 builds the solver and checks that the current deadlock guard gives the same schedules as the first
+version. Job 2 starts only if job 1 passes: guard on / off, 42 runs of 20 minutes on one GPU each.
 
 ## MILP
 

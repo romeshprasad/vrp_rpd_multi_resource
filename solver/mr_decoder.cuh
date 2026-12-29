@@ -118,6 +118,15 @@ __host__ __device__ inline float mrDecode(const MrProblem& P, std::uint16_t* ord
     for (int q = 0; q <= kMrMaxRequirement; ++q) open.count[q] = open.held[q] = 0;
     open.total_held = 0;
 
+    // A refused dropoff stays refused until some customer receives its last unit:
+    // pickups do not change the units the safety check counts, and a dropoff that
+    // completes nobody only uses up one more unit. Bit d of no[r] = "a customer that
+    // has d of r units was refused since the last completion". The check depends on
+    // the customer only through (d, r), so the answer holds for all such customers.
+    std::uint16_t no[kMrMaxRequirement + 1];
+    for (int q = 0; q <= kMrMaxRequirement; ++q) no[q] = 0;
+    int loaded = m * P.capacity;                    // units on the vehicles
+
     auto together = [&](float g) { return P.theta >= 1.0f || g < P.theta; };
 
     auto commit = [&](int op, int a, int c, bool is_drop) {
@@ -130,11 +139,14 @@ __host__ __device__ inline float mrDecode(const MrProblem& P, std::uint16_t* ord
             }
             delivered[c]++;
             agent_load[a]--;
+            loaded--;
+            if (d + 1 == need) for (int q = 0; q <= kMrMaxRequirement; ++q) no[q] = 0;
             if (t > start_time[c]) start_time[c] = t;
         } else {
             const float ready = start_time[c] + P.proc[c];
             if (t < ready) t = ready;
             agent_load[a]++;
+            loaded++;
         }
         agent_time[a] = t;
         agent_loc[a] = c;
@@ -142,7 +154,18 @@ __host__ __device__ inline float mrDecode(const MrProblem& P, std::uint16_t* ord
         on_op(a, is_drop, c, t);
     };
 
-    int refused = 0;                                // dropoffs postponed by the guard
+    int refused = 0;                                // safety checks that said no
+    // Guard's answer for the next unit of customer c. Needs a loaded vehicle.
+    auto safe = [&](int c) {
+        const int d = delivered[c], need = P.req[c];
+        if (no[need] >> d & 1) return false;
+        if (mrDropIsSafe(open, d, need, fleet_units)) return true;
+        ++refused;
+        // An unserved customer that needs more is at least as hard to complete.
+        if (d == 0) for (int q = need; q <= kMrMaxRequirement; ++q) no[q] |= 1;
+        else        no[need] |= (std::uint16_t)(1u << d);
+        return false;
+    };
     int pending = num_ops;
     while (pending > 0) {
         bool progress = false;
@@ -166,11 +189,7 @@ __host__ __device__ inline float mrDecode(const MrProblem& P, std::uint16_t* ord
                 }
             }
             if (is_drop) {
-                if (ok && P.guard && !mrDropIsSafe(open, delivered[c], P.req[c], fleet_units)) {
-                    ok = false;
-                    // Count it only if a vehicle could have made the dropoff.
-                    for (int v = 0; v < m; ++v) if (agent_load[v] > 0) { ++refused; break; }
-                }
+                if (ok && P.guard) ok = loaded > 0 && safe(c);
             } else       ok = ok && delivered[c] == P.req[c];
 
             int best = -1;
@@ -201,10 +220,7 @@ __host__ __device__ inline float mrDecode(const MrProblem& P, std::uint16_t* ord
             progress = true;
             for (int f = op + 1; f < first + P.req[c] && !done[f] && together(gene(num_ops + f)); ++f) {
                 if (is_drop ? agent_load[best] == 0 : agent_load[best] == P.capacity) break;
-                if (is_drop && P.guard && !mrDropIsSafe(open, delivered[c], P.req[c], fleet_units)) {
-                    ++refused;
-                    break;
-                }
+                if (is_drop && P.guard && !safe(c)) break;
                 commit(f, best, c, is_drop);
             }
         }

@@ -31,11 +31,14 @@ target_compile_options(brkga3 PRIVATE
 target_compile_definitions(brkga3 PUBLIC $<IF:$<CONFIG:Debug>,BRKGA3_LOG_LEVEL=4,BRKGA3_LOG_LEVEL=2>)
 
 # Solver, decoder tests, random-chromosome deadlock test
-add_executable(mr_solver solver/main.cu)
+# SOLVER_DIR can point to another version of solver/, to compare two decoders.
+set(SOLVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/solver" CACHE PATH "Directory with main.cu and mr_decoder.cuh")
+add_executable(mr_solver "${SOLVER_DIR}/main.cu")
 add_executable(test_decoder tests/test_decoder.cu)
 add_executable(deadlock_random scripts/deadlock_random.cu)
-foreach(t mr_solver test_decoder deadlock_random)
-    target_include_directories(${t} PRIVATE solver)
+add_executable(schedule_hash tests/schedule_hash.cu)
+foreach(t mr_solver test_decoder deadlock_random schedule_hash)
+    target_include_directories(${t} PRIVATE "${SOLVER_DIR}")
     target_link_libraries(${t} PRIVATE brkga3 Threads::Threads)
     # mrDecode is one host/device template; its host-only callbacks trigger warning 20013.
     target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-diag-suppress=20013>)

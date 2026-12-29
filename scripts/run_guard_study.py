@@ -38,12 +38,13 @@ ap.add_argument("--req-max", type=int, default=K, help="use the requirement sets
 ap.add_argument("--rule", default="earliest", choices=["earliest", "hint"])
 ap.add_argument("--arms", default="guard,noguard")
 ap.add_argument("--sets", default="1,2,3,4,5,6,7,8,9,10")
+ap.add_argument("--instances", default=",".join(INST))
 a = ap.parse_args()
 out = Path(a.out)
 
 base = {i: (read_matrix(DATA / i / "distance_matrix" / f"{i}_matrix.csv"),
             read_pairs(DATA / i / "job_times" / "base" / "job_times.csv", float)) for i in INST}
-jobs = [(i, s, arm) for s in a.sets.split(",") for i in reversed(INST) for arm in a.arms.split(",")]
+jobs = [(i, s, arm) for s in a.sets.split(",") for i in reversed(INST) if i in a.instances.split(",") for arm in a.arms.split(",")]
 rows, lock = {}, threading.Lock()
 
 
