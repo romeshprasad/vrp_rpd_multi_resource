@@ -2,7 +2,7 @@
 # L40S step 1: build for the L40S, run every check, measure generations per second.
 # Submit with submit_l40s.sh.
 #SBATCH --job-name=mr_l40s_check
-#SBATCH --partition=gpu,uri-gpu
+#SBATCH --partition=uri-gpu
 #SBATCH --constraint=l40s
 #SBATCH --nodes=1
 #SBATCH --gpus=1

@@ -6,6 +6,9 @@
 # Add --dry-run to see the size of a study without submitting. Submitting a study again
 # only repeats what is missing. Settings from the environment:
 #   ARMS      arms separated by + (names in scripts/run_guard_study.py)
+#             To add an arm later, name the old arms too, once their jobs have ended: finished
+#             runs are kept, but results.csv lists only the arms named.
+#   POP       population per island (default 30000)
 #   PARALLEL  most array tasks at the same time (default 16; the PI group shares its GPU limit)
 #   AFTER     job id that must succeed first, e.g. the check
 # Results: python3 scripts/collect_study.py results/l40s/<trial|main>
@@ -13,7 +16,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 what=${1:-}; dry=${2:-}
 [[ -z "$dry" || "$dry" == --dry-run ]] || { echo "unknown option $dry"; exit 1; }
-ARMS=${ARMS:-noguard+guard+guard_wb+limit50+limit100+learned}
+ARMS=${ARMS:-noguard+learned+safety_net_learned}
+POP=${POP:-30000}
 PARALLEL=${PARALLEL:-16}
 mkdir -p logs results/l40s
 if [[ "$what" == check ]]; then
@@ -41,9 +45,9 @@ lines > "$JOBS"
 n=$(wc -l < "$JOBS"); plus=${ARMS//[^+]/}; arms=$((${#plus} + 1))
 minutes=$((arms * (BUDGET + 60) / 60 + 15))     # a minute per run for start-up and checks
 echo "$what: $n tasks x $arms arms x $((BUDGET / 60)) min = $((n * arms * BUDGET / 3600)) GPU-hours, up to $PARALLEL GPUs, limit $minutes min per task"
-echo "arms: $ARMS"
+echo "arms: $ARMS    population per island: $POP"
 [[ -n "$dry" ]] && exit
 [[ -x build_l40s/mr_solver || -n "${AFTER:-}" ]] || { echo "run the check first (no build_l40s/mr_solver)"; exit 1; }
 id=$(sbatch --parsable --array="0-$((n - 1))%$PARALLEL" --time="$minutes" ${AFTER:+--dependency=afterok:$AFTER --kill-on-invalid-dep=yes} \
-     --export=ALL,JOBS="$JOBS",ARMS="$ARMS",BUDGET="$BUDGET",OUT="$OUT" scripts/unity/l40s_study.sbatch)
+     --export=ALL,JOBS="$JOBS",ARMS="$ARMS",POP="$POP",BUDGET="$BUDGET",OUT="$OUT" scripts/unity/l40s_study.sbatch)
 echo "job $id    progress: squeue --me ;  python3 scripts/collect_study.py $OUT"

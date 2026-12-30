@@ -35,7 +35,9 @@ ARMS = {"guard": [], "noguard": ["--no-deadlock-guard"],
         "limit50": ["--open-limit", "0.5"], "limit100": ["--open-limit", "1"],
         "learned": ["--learn-open-limit", "1.5"],
         "learned_wb": ["--learn-open-limit", "1.5", "--write-back", "0.05"],
-        "islands": ["--island-guards", "0.5,none,none"]}
+        "islands": ["--island-guards", "0.5,none,none"],
+        "safety_net": ["--island-guards", "0.5,none,none", "--safety-net", "10"],
+        "safety_net_learned": ["--island-guards", "learn,none,none", "--learn-open-limit", "1.5", "--safety-net", "10"]}
 M, K, SOLVER_SEED = 6, 4, 1001
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -48,6 +50,7 @@ ap.add_argument("--rule", default="earliest", choices=["earliest", "hint"])
 ap.add_argument("--arms", default="guard,noguard")
 ap.add_argument("--sets", default="1,2,3,4,5,6,7,8,9,10")
 ap.add_argument("--seeds", default=str(SOLVER_SEED), help="solver seeds, comma separated")
+ap.add_argument("--population", type=int, default=0, help="per island; 0 = 300 per customer")
 ap.add_argument("--instances", default=",".join(INST))
 a = ap.parse_args()
 out = Path(a.out)
@@ -71,7 +74,7 @@ def req_path(i, s):
 def command(i, s, arm, seed):
     d, n = DATA / i, len(base[i][1])
     return [a.binary, f"{d}/distance_matrix/{i}_matrix.csv", f"{d}/job_times/base/job_times.csv",
-            str(M), str(K), "1", "3", str(300 * n), "2000000000", str(seed), "--time-budget", str(a.budget), "--elite-pct", "0.175", "--mutant-pct", "0.1", "--rhoe", "0.675",
+            str(M), str(K), "1", "3", str(a.population or 300 * n), "2000000000", str(seed), "--time-budget", str(a.budget), "--elite-pct", "0.175", "--mutant-pct", "0.1", "--rhoe", "0.675",
             "--migration-interval", "100", "--migration-delay", "1", "--decoder-rule", a.rule, "--requirements", str(req_path(i, s)), "--together-theta", "0.5",
             "--trace-prefix", prefix(i, s, arm, seed)] + ARMS[arm]
 
@@ -95,12 +98,14 @@ def evaluate(i, s, arm, seed):
         if not ok:
             return msg
         q = json.load(open(pre + "_summary.json"))
-        if (arm != "islands" and q["deadlock_guard"] != (arm != "noguard")) or q["seed"] != seed:
+        if (arm not in ("islands", "safety_net", "safety_net_learned") and q["deadlock_guard"] != (arm != "noguard")) or q["seed"] != seed:
             return "summary has the wrong guard setting or seed"
         dead = q["best_undone_ops"] > 0
         n, R = len(r), sum(r.values())
+        if q["population_per_island"] != (a.population or 300 * n):
+            return "summary has another population size"
         return [i, s, arm, n, R, f"{(R - n) / (M * K):.3f}", "" if dead else q["reported_best"], int(dead),
-                q["best_guard_refusals"], q["generations"], *(f"{x:.4f}" for x in dead_shares(pre, 300 * n)),
+                q["best_guard_refusals"], q["generations"], *(f"{x:.4f}" for x in dead_shares(pre, q["population_per_island"])),
                 seed, q.get("best_open_limit_units", 0)]
     except (OSError, ValueError, KeyError, IndexError) as e:
         return repr(e)
