@@ -56,7 +56,7 @@ public:
     // A new best-ever: record the island, snapshot genes.
     void onImprovement(int gen, double elapsed, float best) {
         Timer t(overhead_s_);
-        int island = brkga_.bestPopIndex();
+        int island = best_island_ = brkga_.bestPopIndex();
         best_genes_ = brkga_.getBestChromosome();
         best_gen_ = gen;
         best_elapsed_ = elapsed;
@@ -79,6 +79,7 @@ public:
     }
 
     const std::vector<brkga3::Gene>& bestGenes() const { return best_genes_; }
+    int bestIsland() const { return best_island_; }
 
     // Final samples + best chromosome + summary. extra_json: preformatted
     // `"key": value` pairs (comma-separated, no trailing comma) from the caller.
@@ -215,6 +216,7 @@ private:
     double next_popstats_ = 0.0, next_diversity_ = 0.0;
     double overhead_s_ = 0.0;
     float initial_best_ = 0.0f;
+    int best_island_ = 0;
     std::vector<brkga3::Gene> best_genes_;
     int best_gen_ = 0; double best_elapsed_ = 0.0;
     int num_improvements_ = 0;

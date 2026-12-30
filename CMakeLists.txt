@@ -40,6 +40,6 @@ add_executable(schedule_hash tests/schedule_hash.cu)
 foreach(t mr_solver test_decoder deadlock_random schedule_hash)
     target_include_directories(${t} PRIVATE "${SOLVER_DIR}")
     target_link_libraries(${t} PRIVATE brkga3 Threads::Threads)
-    # mrDecode is one host/device template; its host-only callbacks trigger warning 20013.
-    target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-diag-suppress=20013>)
+    # mrDecode is one host/device template; its host-only callbacks trigger warnings 20013 and 20015.
+    target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-diag-suppress=20013,20015>)
 endforeach()

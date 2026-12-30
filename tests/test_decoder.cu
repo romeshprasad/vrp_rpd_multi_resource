@@ -7,6 +7,11 @@
 //                  gives the same schedule with it and no refusal; one that gets
 //                  stuck without the guard has at least one refusal
 //   5 grouping   : r = 4 served as 2 + 2 by two vehicles from "join previous" genes
+//   6 open limit : with a fixed or a learned limit every schedule is complete, and a
+//                  customer is opened only within the limit or when nothing is open
+//   7 write-back : replacing the priorities by the served order keeps the schedule
+//                  (the guard may still end a group of units travelling together)
+//   8 migration  : a written-back schedule decodes to itself without any guard
 // Build: cmake target test_decoder
 // Run: <out> [trials] [seed] [largest requirement, default 4]
 #include "mr_decoder.cuh"
@@ -21,6 +26,7 @@ int main(int argc, char** argv) {
     const int rlimit = argc > 3 ? std::atoi(argv[3]) : 4;   // largest requirement drawn
     Rng g(argc > 2 ? std::atoi(argv[2]) : 1);
     long decodes = 0, incomplete = 0, stuck = 0, replays = 0, dead_random = 0, mismatch = 0, guard_bad = 0;
+    long limited = 0, limit_bad = 0, back = 0, back_bad = 0, back_refused = 0, moved = 0, moved_bad = 0;
     std::map<int, long> stuck_by_rmax;
     for (int t = 0; t < trials; ++t) {
         const int m = ri(g, 1, 6), k = ri(g, 1, 4), rmax = std::min(ri(g, 1, rlimit), m * k);
@@ -48,6 +54,46 @@ int main(int argc, char** argv) {
                        on.stops[i].is_dropoff == off.stops[i].is_dropoff && on.stops[i].time == off.stops[i].time;
             guard_bad += off.undone ? on.refused == 0 : (!same || on.refused != 0);
             decodes++;
+
+            auto same_stops = [](const MrSchedule& x, const MrSchedule& y) {
+                if (x.stops.size() != y.stops.size()) return false;
+                for (std::size_t i = 0; i < x.stops.size(); ++i)
+                    if (x.stops[i].agent != y.stops[i].agent || x.stops[i].customer != y.stops[i].customer ||
+                        x.stops[i].is_dropoff != y.stops[i].is_dropoff || x.stops[i].time != y.stops[i].time) return false;
+                return true;
+            };
+            for (int mode = 0; mode < 3; ++mode) {      // no limit, fixed limit, limit gene
+                MrLimit limit;
+                std::vector<float> x = genes;
+                if (mode == 1) limit.units = ri(g, 1, 2 * m * k);
+                if (mode == 2) {
+                    limit.gene_max = 1.5f;
+                    x.insert(x.begin() + O, 1.0f - std::uniform_real_distribution<float>(0.f, 1.f)(g));
+                    x.push_back(0.5f);
+                }
+                MrProblem Q = mrHostProblem(D, p, u, m, k, theta, earliest, true, limit);
+                MrSchedule s = mrDecodeHost(Q, x);
+                if (mode) {
+                    bool ok = s.undone == 0 && s.cap > 0;
+                    std::vector<int> d(n, 0);
+                    int open = 0;                       // requirements of the open customers
+                    for (const MrStop& z : s.stops) {
+                        if (!z.is_dropoff) continue;
+                        const int c = z.customer;
+                        if (d[c] == 0) { ok = ok && (open == 0 || open + r[c] <= s.cap); open += r[c]; }
+                        if (++d[c] == r[c]) open -= r[c];
+                    }
+                    limited++; limit_bad += !ok;
+                }
+                for (int i = 0; i < (int)s.served.size(); ++i) MrKeyWriter{(std::uint32_t)O, (std::uint32_t)Q.agent_genes, theta, m}(x.data(), s.served[i], i);
+                MrSchedule again = mrDecodeHost(Q, x);
+                if (mode < 2 && theta < 1.0f) {
+                    moved++;
+                    MrSchedule free = mrDecodeHost(mrHostProblem(D, p, u, m, k, theta, earliest, false), x);
+                    moved_bad += !same_stops(s, free);
+                }
+                back++; back_bad += !same_stops(s, again); back_refused += again.refused != 0;
+            }
         }
         if (theta == 1.0f) continue;
         // Random feasible schedule: random vehicle, random allowed operation.
@@ -92,6 +138,9 @@ int main(int argc, char** argv) {
     std::printf("\nno loss: %ld random feasible schedules, %ld not reproduced (must be 0); "
                 "%ld random builds deadlocked and were skipped\n", replays, mismatch, dead_random);
     std::printf("guard acts only on dead ends: %ld violations (must be 0)\n", guard_bad);
+    std::printf("open limit: %ld decodes, %ld incomplete or over the limit (must be 0)\n", limited, limit_bad);
+    std::printf("write-back: %ld decodes, %ld changed (must be 0), %ld still split a group\n", back, back_bad, back_refused);
+    std::printf("migration: %ld written-back schedules, %ld changed without a guard (must be 0)\n", moved, moved_bad);
     bool grouping = true;
     {
         MrUnits u({0, 4});
@@ -108,7 +157,7 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("2 + 2 grouping: %s\n", grouping ? "ok" : "WRONG");
-    bool ok = !guard_bad && grouping && !incomplete && stuck && replays && !mismatch && !stuck_by_rmax.count(1);
+    bool ok = !guard_bad && !limit_bad && !back_bad && !moved_bad && grouping && !incomplete && stuck && replays && !mismatch && !stuck_by_rmax.count(1);
     std::printf("%s\n", ok ? "PASS" : "FAIL");
     return !ok;
 }

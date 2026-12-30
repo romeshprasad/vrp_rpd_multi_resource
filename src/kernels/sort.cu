@@ -89,7 +89,9 @@ std::size_t querySortGenesSegmentedTmpBytes(
     std::uint32_t pop_size,
     std::uint32_t chrom_len)
 {
-    if (chrom_len <= 1024) {
+    // Up to 2048 the tiled sort uses one 2048-element tile per segment and never
+    // merges, so the merge buffers (a third of the memory per gene) are not needed.
+    if (chrom_len <= 2048) {
         return 0;
     }
     return queryTiledMergeTmpBytes(pop_size, chrom_len);

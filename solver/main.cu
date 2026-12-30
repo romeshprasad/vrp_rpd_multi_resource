@@ -14,7 +14,10 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 static const char* kUsage =
     "Usage: mr_solver MATRIX.csv JOB_TIMES.csv VEHICLES CAPACITY GPUS ISLANDS POPULATION GENERATIONS SEED\n"
@@ -23,6 +26,13 @@ static const char* kUsage =
     "  --decoder-rule RULE      earliest (default) or hint\n"
     "  --together-theta F       share of the agent gene that means 'with the previous unit' (0.5)\n"
     "  --no-deadlock-guard      allow deadlock and penalise it instead of preventing it\n"
+    "  --open-limit F           open a new customer only while the open ones need at most F * VEHICLES *\n"
+    "                           CAPACITY units in total (default 0 = no limit)\n"
+    "  --learn-open-limit MAX   F is one extra gene per chromosome, between 0 and MAX\n"
+    "  --island-guards LIST     one guard per island, repeated if there are more islands: none, exact or an\n"
+    "                           open limit as in --open-limit, e.g. 0.5,none,none. Migrants are written back\n"
+    "  --write-back F           share of the new chromosomes whose priorities are replaced by the order\n"
+    "                           in which the decoder served them (default 0)\n"
     "  --time-budget S          stop after S seconds (0 = only GENERATIONS)\n"
     "  --elite-pct F            0.175      --mutant-pct F         0.10\n"
     "  --rhoe F                 0.675      --migration-interval N 100    --migration-delay N 1\n"
@@ -38,11 +48,12 @@ int main(int argc, char** argv) {
     const std::string matrix = argv[1], job_times = argv[2];
     const int m = std::atoi(argv[3]), k = std::atoi(argv[4]), gpus = std::atoi(argv[5]), islands = std::atoi(argv[6]);
     const int population = std::atoi(argv[7]), generations = std::atoi(argv[8]), seed = std::atoi(argv[9]);
-    std::string requirements, prefix;
+    std::string requirements, prefix, island_guards;
     bool earliest = true, guard = true;
     float theta = 0.5f, elite = 0.175f, mutant = 0.10f, rhoe = 0.675f;
     int mig_interval = 100, mig_delay = 1;
     double budget = 0.0;
+    float open_limit = 0.0f, learn_limit = 0.0f, write_back = 0.0f;
     for (int i = 10; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--no-deadlock-guard") { guard = false; continue; }
@@ -54,6 +65,10 @@ int main(int argc, char** argv) {
             earliest = v == "earliest";
         }
         else if (a == "--together-theta")     theta = std::strtof(v.c_str(), nullptr);
+        else if (a == "--open-limit")         open_limit = std::strtof(v.c_str(), nullptr);
+        else if (a == "--learn-open-limit")   learn_limit = std::strtof(v.c_str(), nullptr);
+        else if (a == "--island-guards")      island_guards = v;
+        else if (a == "--write-back")         write_back = std::strtof(v.c_str(), nullptr);
         else if (a == "--time-budget")        budget = std::atof(v.c_str());
         else if (a == "--elite-pct")          elite = std::strtof(v.c_str(), nullptr);
         else if (a == "--mutant-pct")         mutant = std::strtof(v.c_str(), nullptr);
@@ -67,20 +82,45 @@ int main(int argc, char** argv) {
     if (m < 1 || k < 1 || gpus < 1 || islands < 1 || population < 3 || generations < 1)
         fail("VEHICLES, CAPACITY, GPUS, ISLANDS, POPULATION and GENERATIONS must be positive");
     if (!(theta >= 0.0f && theta <= 1.0f)) fail("--together-theta must be in [0, 1]");
+    if (!(open_limit >= 0.0f && learn_limit >= 0.0f) || (open_limit > 0.0f && learn_limit > 0.0f))
+        fail("--open-limit and --learn-open-limit must be positive and exclude each other");
+    if (!(write_back >= 0.0f && write_back <= 1.0f)) fail("--write-back must be in [0, 1]");
+    if (!guard && (open_limit > 0.0f || learn_limit > 0.0f)) fail("the open limit needs the deadlock guard");
     if (!(rhoe > 0.0f && rhoe < 1.0f)) fail("--rhoe must be in (0, 1)");
 
     auto inst = vrp_rpd::loadVRPRPD(matrix, job_times, m, k, matrix);
     const vrp_rpd::MrUnits units = vrp_rpd::loadRequirements(requirements, inst.n, m, k);
     const std::uint32_t num_ops = 2 * units.num_units;
+    vrp_rpd::MrLimit limit;
+    if (open_limit > 0.0f) limit.units = std::max(1, (int)std::lround(open_limit * m * k));
+    limit.gene_max = learn_limit;
+    std::vector<std::pair<bool, int>> guards;       // of every island, over all GPUs
+    if (!island_guards.empty()) {
+        if (!guard || open_limit > 0.0f || learn_limit > 0.0f)
+            fail("--island-guards replaces --no-deadlock-guard, --open-limit and --learn-open-limit");
+        std::vector<std::pair<bool, int>> list;
+        std::stringstream in(island_guards);
+        for (std::string g; std::getline(in, g, ',');) {
+            char* end = nullptr;
+            const float f = std::strtof(g.c_str(), &end);
+            if (g == "none") list.push_back({false, 0});
+            else if (g == "exact") list.push_back({true, 0});
+            else if (!g.empty() && *end == '\0' && f > 0.0f) list.push_back({true, std::max(1, (int)std::lround(f * m * k))});
+            else fail("bad entry in --island-guards: " + g);
+        }
+        if (list.empty()) fail("--island-guards is empty");
+        for (int i = 0; i < gpus * islands; ++i) guards.push_back(list[i % list.size()]);
+    }
+    const std::uint32_t half = num_ops + (learn_limit > 0.0f);   // see the layout in mr_decoder.cuh
 
     brkga3::BrkgaConfig cfg;
     try {
         cfg = brkga3::BrkgaConfig::Builder()
-            .chromosomeLength(2 * num_ops)
+            .chromosomeLength(2 * half)
             .decodeMode(brkga3::DecodeMode::CHROMOSOME)
             // 0 = sort every component. The decoder reads the permutation of chromosome i at
             // i * chrom_len, so sorting only the first component would misalign it.
-            .permutationComponentSize(num_ops, 0)
+            .permutationComponentSize(half, 0)
             .populationSize(population)
             .elitePercentage(elite)
             .mutantPercentage(mutant)
@@ -102,10 +142,16 @@ int main(int argc, char** argv) {
                 units.num_units, cfg.chromosome_length, cfg.totalPopulations(), cfg.population_size,
                 earliest ? "earliest agent" : "hint-first", theta, guard ? "on" : "OFF");
 
-    brkga3::Brkga brkga(cfg, [&](int) -> std::unique_ptr<brkga3::GpuDecoder> {
-        return std::make_unique<vrp_rpd::VrpRpdMrDecoder>(inst.travel, inst.proc_times, units, m, k,
-                                                          theta, earliest, guard);
-    });
+    const bool use_order = write_back > 0.0f || !guards.empty();
+    brkga3::Brkga brkga(cfg, [&](int gpu) -> std::unique_ptr<brkga3::GpuDecoder> {
+        auto d = std::make_unique<vrp_rpd::VrpRpdMrDecoder>(inst.travel, inst.proc_times, units, m, k,
+                                                            theta, earliest, guard, limit, use_order);
+        if (!guards.empty()) d->setIslandGuards({guards.begin() + gpu * islands, guards.begin() + (gpu + 1) * islands});
+        return d;
+    }, use_order ? brkga3::Brkga::LocalSearchFactory([&](int gpu) -> std::unique_ptr<brkga3::GpuLocalSearch> {
+        return std::make_unique<vrp_rpd::MrWriteBack>(vrp_rpd::MrKeyWriter{num_ops, half, theta, m}, write_back, seed * 1009u + gpu, islands,
+                                                      mig_interval, guards.empty() ? 0 : (int)cfg.num_elites_to_migrate);
+    }) : nullptr);
 
     using Clock = std::chrono::steady_clock;
     const auto t0 = Clock::now();
@@ -121,6 +167,7 @@ int main(int argc, char** argv) {
 
     float best = std::numeric_limits<float>::infinity();
     std::vector<brkga3::Gene> best_genes;
+    int best_island = 0;
     int gen = 0;
     while (gen < generations) {
         brkga.evolve();
@@ -130,7 +177,7 @@ int main(int argc, char** argv) {
         if (now < best) {
             best = now;
             if (tracer) tracer->onImprovement(gen, t, now);
-            else best_genes = brkga.getBestChromosome();
+            else { best_genes = brkga.getBestChromosome(); best_island = brkga.bestPopIndex(); }
         }
         if (tracer) tracer->onGeneration(gen, t);
         if (gen == 1 || gen % 1000 == 0) std::printf("  Gen %7d | Best %12.2f | %.1f s\n", gen, best, t);
@@ -139,7 +186,9 @@ int main(int argc, char** argv) {
     const double seconds = elapsed();
 
     // Decode the best chromosome again on the CPU and compare.
-    const auto P = vrp_rpd::mrHostProblem(inst.travel, inst.proc_times, units, m, k, theta, earliest, guard);
+    if (tracer) best_island = tracer->bestIsland();
+    if (!guards.empty()) { guard = guards[best_island].first; limit.units = guards[best_island].second; }
+    const auto P = vrp_rpd::mrHostProblem(inst.travel, inst.proc_times, units, m, k, theta, earliest, guard, limit);
     const auto schedule = tracer ? vrp_rpd::mrDecodeAndExport(P, tracer->bestGenes(), prefix + "_routes.csv")
                                  : vrp_rpd::mrDecodeHost(P, best_genes);
     const bool verified = std::fabs(schedule.fitness - best) < 0.5f;
@@ -151,11 +200,14 @@ int main(int argc, char** argv) {
             "  \"num_elites\": %u,\n  \"num_mutants\": %u,\n  \"rhoe\": %.4f,\n"
             "  \"migration_interval\": %u,\n  \"migration_delay\": %u,\n  \"seed\": %d,\n"
             "  \"decoder_rule\": \"%s\",\n  \"num_units\": %d,\n  \"together_theta\": %.6f,\n"
-            "  \"deadlock_guard\": %s,\n  \"best_undone_ops\": %d,\n  \"best_guard_refusals\": %d,\n",
+            "  \"deadlock_guard\": %s,\n  \"best_undone_ops\": %d,\n  \"best_guard_refusals\": %d,\n"
+            "  \"open_limit\": %.4f,\n  \"learn_open_limit\": %.4f,\n  \"best_open_limit_units\": %d,\n  \"write_back\": %.4f,\n"
+            "  \"island_guards\": \"%s\",\n  \"best_island\": %d,\n",
             schedule.fitness, verified ? "true" : "false", best, cfg.population_size, cfg.totalPopulations(),
             cfg.num_elites, cfg.num_mutants, cfg.bias_cdf[0], cfg.migration_interval, cfg.migration_delay, seed,
             earliest ? "earliest" : "hint", units.num_units, theta, guard ? "true" : "false",
-            schedule.undone, schedule.refused);
+            schedule.undone, schedule.refused, open_limit, learn_limit, schedule.cap, write_back,
+            island_guards.c_str(), best_island);
         tracer->finish(gen, seconds, best, std::string(extra) + "  \"requirements\": \"" + requirements + "\"");
     }
 
