@@ -63,6 +63,10 @@ The full rules are at the top of `solver/mr_decoder.cuh`.
 | `--decoder-rule earliest` | each job goes to the vehicle that can start it first (default) |
 | `--decoder-rule hint` | each job goes to the vehicle named by its gene, if that vehicle can do it |
 | `--together-theta F` | share of the agent gene that means "travel with the previous unit" (default 0.5) |
+| `--open-limit F` | open a new customer only while the open ones need at most F x vehicles x capacity units |
+| `--learn-open-limit MAX` | F is one extra gene per chromosome, between 0 and MAX |
+| `--island-guards LIST` | one guard per island: `none`, `exact`, a limit F, or `learn` |
+| `--safety-net N` | with `--island-guards`: guarded islands evolve in every N-th generation and only receive migrants |
 | `--no-deadlock-guard` | allow deadlock and penalise it, instead of postponing dropoffs that lead to it |
 
 Limits: 10 units per customer, 1024 units in total, 16 vehicles.

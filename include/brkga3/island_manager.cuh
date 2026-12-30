@@ -106,6 +106,9 @@ private:
 
     // Mapping helpers
     int gpuOf(int pop_idx) const { return pop_idx / static_cast<int>(cfg_.num_populations); }
+    // Position of sender i among the immigrants of j, or -1 if i sends nothing to j.
+    int migrationSlot(int i, int j) const;
+    int numSenders(int j) const;
     bool hasLocalSearch() const { return !local_searches_.empty(); }
 
     // Internal pipeline steps (operate on a single population)

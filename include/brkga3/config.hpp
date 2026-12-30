@@ -3,6 +3,7 @@
 #include "types.cuh"
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include <stdexcept>
 
@@ -45,6 +46,15 @@ struct BrkgaConfig {
     std::uint32_t     num_elites_to_migrate = 2;
     std::uint32_t     migration_delay       = 2;
     MigrationTopology migration_topology    = MigrationTopology::RING;
+    // Reserve populations (indices over all GPUs): they receive immigrants but never send
+    // any, and evolve only in every reserve_interval-th generation. At least one population
+    // must not be a reserve.
+    std::vector<std::uint32_t> reserve_populations;
+    std::uint32_t     reserve_interval      = 1;
+    bool isReserve(std::uint32_t p) const {
+        for (std::uint32_t r : reserve_populations) if (r == p) return true;
+        return false;
+    }
 
     // --- Execution ---
     std::uint32_t threads_per_block = 256;
@@ -160,6 +170,12 @@ public:
 
     Builder& migrationTopology(MigrationTopology t) {
         cfg_.migration_topology = t;
+        return *this;
+    }
+
+    Builder& reservePopulations(std::vector<std::uint32_t> p, std::uint32_t interval) {
+        cfg_.reserve_populations = std::move(p);
+        cfg_.reserve_interval = interval;
         return *this;
     }
 

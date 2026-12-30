@@ -104,6 +104,16 @@ BrkgaConfig BrkgaConfig::Builder::build() const {
     if (cfg.num_populations == 0)
         throw std::invalid_argument("num_populations must be >= 1");
 
+    if (!cfg.reserve_populations.empty()) {
+        std::uint32_t reserves = 0;
+        for (std::uint32_t p = 0; p < cfg.totalPopulations(); ++p) reserves += cfg.isReserve(p);
+        if (reserves != cfg.reserve_populations.size() || reserves == cfg.totalPopulations())
+            throw std::invalid_argument(
+                "reserve_populations must be distinct, exist, and leave another population");
+        if (cfg.reserve_interval == 0)
+            throw std::invalid_argument("reserve_interval must be >= 1");
+    }
+
     if (cfg.totalPopulations() > 1) {
         if (cfg.migration_interval == 0)
             throw std::invalid_argument(

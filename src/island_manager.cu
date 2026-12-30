@@ -155,6 +155,7 @@ void IslandManager::launchGeneration() {
 
     // Launch the full pipeline on each population (non-blocking to host)
     for (int p = 0; p < total_pops; ++p) {
+        if (generation_count_ % cfg_.reserve_interval != 0 && cfg_.isReserve(p)) continue;
         evolveOnPop(p);
         prepareDecodeOnPop(p);
         decodeOnPop(p);
@@ -390,6 +391,19 @@ void IslandManager::localSearchOnPop(int pop_idx) {
 // Handles both same-GPU (cudaMemcpyAsync DtoD) and cross-GPU (cudaMemcpyPeerAsync)
 // ============================================================================
 
+int IslandManager::migrationSlot(int i, int j) const {
+    if (i == j || cfg_.isReserve(i)) return -1;
+    int slot = 0;
+    for (int s = 0; s < i; ++s) slot += (s != j && !cfg_.isReserve(s));
+    return slot;
+}
+
+int IslandManager::numSenders(int j) const {
+    int n = 0;
+    for (int i = 0; i < static_cast<int>(cfg_.totalPopulations()); ++i) n += (migrationSlot(i, j) >= 0);
+    return n;
+}
+
 void IslandManager::migrateSend() {
     const int N = static_cast<int>(cfg_.totalPopulations());
     if (N <= 1) return;
@@ -398,6 +412,7 @@ void IslandManager::migrateSend() {
                                      * cfg_.chromosome_length * sizeof(Gene);
 
     for (int i = 0; i < N; ++i) {
+        if (cfg_.isReserve(i)) continue;
         int gpu_i = gpuOf(i);
         setDevice(gpu_i);
         Population& src = populations_[i];
@@ -424,7 +439,7 @@ void IslandManager::migrateSend() {
             Population& dst = populations_[j];
 
             // Unique slot for sender i in destination j's recv_buf
-            int slot = (i < j) ? i : i - 1;
+            int slot = migrationSlot(i, j);
 
             Gene* dst_offset = dst.d_migration_recv_buf
                                + slot * cfg_.num_elites_to_migrate
@@ -475,12 +490,13 @@ int IslandManager::verifyMigration() {
     int checked = 0;
 
     for (int i = 0; i < N; ++i) {
+        if (cfg_.isReserve(i)) continue;
         setDevice(gpuOf(i));
         BRKGA_CUDA_CHECK(cudaMemcpy(sent.data(), populations_[i].d_migration_send_buf,
                                     count * sizeof(Gene), cudaMemcpyDeviceToHost));
         for (int j = 0; j < N; ++j) {
             if (j == i) continue;
-            const int slot = (i < j) ? i : i - 1;   // same slot layout as migrateSend
+            const int slot = migrationSlot(i, j);
             setDevice(gpuOf(j));
             BRKGA_CUDA_CHECK(cudaMemcpy(received.data(),
                                         populations_[j].d_migration_recv_buf + slot * count,
@@ -512,16 +528,15 @@ void IslandManager::migrateApply() {
     const int N = static_cast<int>(cfg_.totalPopulations());
     if (N <= 1) return;
 
-    const std::uint32_t total_immigrants =
-        (N - 1) * cfg_.num_elites_to_migrate;
-
     for (int i = 0; i < N; ++i) {
+        const std::uint32_t total_immigrants = numSenders(i) * cfg_.num_elites_to_migrate;
+        if (total_immigrants == 0) continue;
         setDevice(gpuOf(i));
         Population& pop = populations_[i];
 
         // Wait for ALL source populations to finish sending
         for (int j = 0; j < N; ++j) {
-            if (j == i) continue;
+            if (migrationSlot(j, i) < 0) continue;
             BRKGA_CUDA_CHECK(cudaStreamWaitEvent(pop.compute_stream,
                                                   populations_[j].migration_sent, 0));
         }
@@ -538,8 +553,7 @@ void IslandManager::migrateApply() {
             cfg_.threads_per_block);
     }
 
-    log::debug("Migration applied (%u immigrants per population from %d senders)",
-               total_immigrants, N - 1);
+    log::debug("Migration applied");
 }
 
 // ============================================================================

@@ -74,7 +74,11 @@
 
 namespace vrp_rpd {
 
-constexpr int kMrMaxOps = 2048;         // 2R; gr666 at rho = 0.5 has 1996
+#ifndef MR_MAX_OPS
+#define MR_MAX_OPS 2048                 // CMake: -DMR_MAX_OPS=..., the decoder's stack grows with it
+#endif
+constexpr int kMrMaxOps = MR_MAX_OPS;   // 2R; gr666 at rho = 0.5 has 1996
+static_assert(kMrMaxOps % 32 == 0 && kMrMaxOps <= 65536, "ranks are 16 bit, masks 32 bit");
 constexpr int kMrMaxCustomers = 1024;
 constexpr int kMrMaxAgents = 16;
 constexpr int kMrMaxRequirement = 10;   // largest r_c
@@ -568,6 +572,7 @@ inline MrSchedule mrDecodeAndExport(const MrProblem& P, const std::vector<brkga3
                                const std::string& out_path) {
     MrSchedule s = mrDecodeHost(P, genes);
     std::ofstream f(out_path);
+    f.precision(9);  // exact for float: times above 1e6 were rounded to 6 digits
     f << "agent,seq,op_type,customer,arrival_time\n";
     for (int a = 0; a < P.num_agents; ++a)
         for (std::size_t i = 0; i < s.stops.size(); ++i)
@@ -595,6 +600,7 @@ public:
           keep_order_(keep_order) {}
 
     // One (guard, open limit in units) per island on this GPU, in the order of the islands.
+    // Units -1: the limit is the gene of each chromosome, as with MrLimit::gene_max > 0.
     void setIslandGuards(std::vector<std::pair<bool, int>> guards) { island_guards_ = std::move(guards); }
 
     void initialize(int gpu_id, std::uint32_t, std::uint32_t) override {
@@ -617,7 +623,8 @@ public:
             std::size_t i = std::find(islands_.begin(), islands_.end(), d_fitness) - islands_.begin();
             if (i == islands_.size()) islands_.push_back(d_fitness);
             P.guard = island_guards_.at(i).first;
-            P.cap = island_guards_.at(i).second;
+            P.cap = std::max(0, island_guards_.at(i).second);
+            if (island_guards_.at(i).second >= 0) P.limit_max = 0.0f;
         }
         vrpRpdMrDecodeKernel<<<(population_size + THREADS - 1) / THREADS, THREADS, 0, stream>>>(
             d_genes_soa, const_cast<brkga3::GeneIndex*>(d_permutations), d_fitness, P, population_size,
